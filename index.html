@@ -66,10 +66,14 @@
       cursor: pointer; font-weight: bold; border: none; flex: 1;
       transition: opacity 0.2s;
     }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
     .btn-main { background: var(--primary); color: white; }
     .btn-zip { background: #28a745; color: white; }
     .btn-clear { background: #666; color: white; }
-    .btn:hover { opacity: 0.9; }
+    .btn-zone { background: #ff9800; color: white; }
+    .btn-auto { background: #6f42c1; color: white; }
+    .btn-tool.active { outline: 3px solid var(--primary); }
+    .btn:hover:not(:disabled) { opacity: 0.9; }
 
     .gallery {
       display: grid;
@@ -86,7 +90,6 @@
       text-align: center;
     }
 
-    /* Motif damier pour bien voir la transparence */
     .preview-container {
       position: relative;
       background-image: linear-gradient(45deg, #ccc 25%, transparent 25%), 
@@ -142,6 +145,58 @@
       box-shadow: 0 5px 15px rgba(0,0,0,0.3);
       font-weight: normal;
     }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.75);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 999;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: #fff;
+      border-radius: 12px;
+      padding: 18px;
+      max-width: 880px;
+      width: 100%;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+    }
+    .modal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .brush-bar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .zone-canvas-wrap {
+      background: #222;
+      border-radius: 8px;
+      padding: 10px;
+      display: flex;
+      justify-content: center;
+      overflow: hidden;
+    }
+    #zoneCanvas {
+      max-width: 100%;
+      cursor: none;
+      touch-action: none;
+    }
+    #zoneCanvas.panning { cursor: grab; }
+    #zoneCanvas.panning:active { cursor: grabbing; }
+    #zoneCanvas.auto-mode { cursor: cell; }
+    .zone-status { font-size: 12px; color: #555; margin-top: 8px; }
   </style>
 </head>
 <body>
@@ -226,11 +281,11 @@
       <input id="posterRange" type="range" min="2" max="20" step="1" value="20" autocomplete="off">
     </div>
 
-    <!-- NOUVELLES OPTIONS DE FOND TRANSPARENT -->
     <hr style="border:0; border-top:1px solid #eee; margin: 15px 0;" />
     <div class="controls" style="margin-bottom:0;">
       <div class="control-group" style="grid-column: span 2;">
         <label><input id="chkTransparent" type="checkbox"> Activer le fond transparent (Idéal PNG)</label>
+        <small id="zoneSummary" style="color:#666;">Masque pinceau : aucun (toute l'image peut être effacée)</small>
       </div>
       <div class="control-group">
         <label>Couleur à effacer</label>
@@ -243,6 +298,7 @@
     </div>
 
     <div class="row-actions">
+      <button id="openZoneModal" type="button" class="btn btn-zone">PINCEAU ZONE PROTÉGÉE</button>
       <button id="convert" class="btn btn-main">CONVERTIR</button>
       <button id="downloadZip" class="btn btn-zip">ZIP ALL</button>
       <button id="clear" class="btn btn-clear">EFFACER</button>
@@ -250,6 +306,55 @@
   </div>
 
   <div id="out" class="gallery"></div>
+
+  <!-- Modale pinceau rond + Auto contour + fermeture + zoom + undo/redo -->
+  <div id="zoneModal" class="modal-backdrop" aria-hidden="true">
+    <div class="modal">
+      <div class="modal-header">
+        <strong>Peindre la zone à protéger (Auto = clic à l'intérieur d'un contour)</strong>
+        <button id="closeZoneModal" type="button" class="btn btn-clear" style="flex:0 0 auto;padding:6px 12px;">Fermer</button>
+      </div>
+
+      <div class="brush-bar">
+        <select id="zoneImageSelect" style="min-width:160px;"></select>
+        <button id="toolBrush" type="button" class="btn btn-main btn-tool active" style="flex:0 0 auto;">Pinceau</button>
+        <button id="toolEraser" type="button" class="btn btn-clear btn-tool" style="flex:0 0 auto;">Gomme</button>
+        <button id="toolAuto" type="button" class="btn btn-auto btn-tool" style="flex:0 0 auto;">Auto</button>
+        <button id="toolPan" type="button" class="btn btn-clear btn-tool" style="flex:0 0 auto;">Déplacer</button>
+
+        <button id="undoBtn" type="button" class="btn btn-clear" style="flex:0 0 auto;" title="Retour (Ctrl+Z)" disabled>↶</button>
+        <button id="redoBtn" type="button" class="btn btn-clear" style="flex:0 0 auto;" title="Refaire (Ctrl+Y)" disabled>↷</button>
+
+        <label style="display:flex;align-items:center;gap:6px;">
+          Taille : <span id="brushSizeLabel">28</span>px
+          <input id="brushSize" type="range" min="5" max="140" value="28">
+        </label>
+
+        <label style="display:flex;align-items:center;gap:6px;" title="Luminance max considérée comme contour">
+          Seuil : <span id="contourThreshLabel">160</span>
+          <input id="contourThresh" type="range" min="20" max="240" value="160">
+        </label>
+
+        <label style="display:flex;align-items:center;gap:6px;" title="Ferme les micro-trous dans le contour">
+          Fermeture : <span id="contourCloseLabel">2</span>px
+          <input id="contourClose" type="range" min="0" max="4" value="2">
+        </label>
+
+        <button id="zoomOutBtn" type="button" class="btn btn-clear" style="flex:0 0 auto;">-</button>
+        <span id="zoomLabel" style="font-size:12px;font-weight:700;min-width:44px;text-align:center;">100%</span>
+        <button id="zoomInBtn" type="button" class="btn btn-clear" style="flex:0 0 auto;">+</button>
+        <button id="zoomResetBtn" type="button" class="btn btn-clear" style="flex:0 0 auto;">100%</button>
+
+        <button id="copyMaskAll" type="button" class="btn btn-zone" style="flex:0 0 auto;">Copier à toutes</button>
+        <button id="resetMask" type="button" class="btn btn-clear" style="flex:0 0 auto;">Effacer masque</button>
+      </div>
+
+      <div class="zone-canvas-wrap">
+        <canvas id="zoneCanvas" width="760" height="440"></canvas>
+      </div>
+      <div class="zone-status" id="zoneCoords">Astuce : clique sur Auto puis à l'intérieur du sujet. Si ça fuit vers les bords, monte Seuil ou Fermeture.</div>
+    </div>
+  </div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
   <script>
@@ -261,15 +366,76 @@
     const pixelRange = document.getElementById('pixelRange'), pLabel = document.getElementById('pLabel');
     const posterRange = document.getElementById('posterRange'), posterLabel = document.getElementById('posterLabel');
     
-    // Éléments transparence
     const chkTransparent = document.getElementById('chkTransparent');
     const transColorEl = document.getElementById('transColor');
     const transTolerance = document.getElementById('transTolerance');
     const tLabel = document.getElementById('tLabel');
 
+    const openZoneBtn = document.getElementById('openZoneModal');
+    const zoneModal = document.getElementById('zoneModal');
+    const closeZoneBtn = document.getElementById('closeZoneModal');
+    const zoneImageSelect = document.getElementById('zoneImageSelect');
+    const toolBrushBtn = document.getElementById('toolBrush');
+    const toolEraserBtn = document.getElementById('toolEraser');
+    const toolAutoBtn = document.getElementById('toolAuto');
+    const toolPanBtn = document.getElementById('toolPan');
+    const contourThreshEl = document.getElementById('contourThresh');
+    const contourThreshLabel = document.getElementById('contourThreshLabel');
+    const contourCloseEl = document.getElementById('contourClose');
+    const contourCloseLabel = document.getElementById('contourCloseLabel');
+    const undoBtn = document.getElementById('undoBtn');
+    const redoBtn = document.getElementById('redoBtn');
+    const zoomOutBtn = document.getElementById('zoomOutBtn');
+    const zoomInBtn = document.getElementById('zoomInBtn');
+    const zoomResetBtn = document.getElementById('zoomResetBtn');
+    const zoomLabel = document.getElementById('zoomLabel');
+    const brushSizeEl = document.getElementById('brushSize');
+    const brushSizeLabel = document.getElementById('brushSizeLabel');
+    const copyMaskAllBtn = document.getElementById('copyMaskAll');
+    const resetMaskBtn = document.getElementById('resetMask');
+    const zoneCanvas = document.getElementById('zoneCanvas');
+    const zoneCtx = zoneCanvas.getContext('2d');
+    const zoneSummary = document.getElementById('zoneSummary');
+    const zoneCoords = document.getElementById('zoneCoords');
+
+    const MAX_HISTORY = 25;
+    const maskStore = new Map();
+    let currentFile = null;
+    let currentBitmap = null;
+    let brushMode = 'protect'; // 'protect' | 'erase' | 'auto' | 'pan'
+    let isPainting = false;
+    let isPanning = false;
+    let spaceHeld = false;
+    let lastPaintPt = null;
+    let lastPanPt = null;
+    let cursorPt = null;
+
+    let zoom = 1;
+    let panX = 0;
+    let panY = 0;
+
     pixelRange.oninput = () => pLabel.textContent = pixelRange.value;
     posterRange.oninput = () => posterLabel.textContent = posterRange.value == 20 ? "Max" : posterRange.value;
     transTolerance.oninput = () => tLabel.textContent = transTolerance.value;
+    brushSizeEl.oninput = () => { brushSizeLabel.textContent = brushSizeEl.value; drawEditor(); };
+    contourThreshEl.oninput = () => { contourThreshLabel.textContent = contourThreshEl.value; };
+    contourCloseEl.oninput = () => { contourCloseLabel.textContent = contourCloseEl.value; };
+
+    function setToolMode(mode) {
+      brushMode = mode;
+      toolBrushBtn.classList.toggle('active', mode === 'protect');
+      toolEraserBtn.classList.toggle('active', mode === 'erase');
+      toolAutoBtn.classList.toggle('active', mode === 'auto');
+      toolPanBtn.classList.toggle('active', mode === 'pan');
+      zoneCanvas.classList.toggle('panning', mode === 'pan' || spaceHeld);
+      zoneCanvas.classList.toggle('auto-mode', mode === 'auto' && !spaceHeld);
+      drawEditor();
+    }
+
+    toolBrushBtn.onclick = () => setToolMode('protect');
+    toolEraserBtn.onclick = () => setToolMode('erase');
+    toolAutoBtn.onclick = () => setToolMode('auto');
+    toolPanBtn.onclick = () => setToolMode('pan');
 
     let convertedFiles = [];
 
@@ -282,7 +448,449 @@
     dropBtn.addEventListener('drop', async ev => { if(ev.dataTransfer?.files){ filesEl.files = ev.dataTransfer.files; handleFiles(filesEl.files); }});
     filesEl.onchange = () => handleFiles(filesEl.files);
 
-    clearBtn.onclick = () => { outEl.innerHTML = ''; filesEl.value = ''; convertedFiles = []; };
+    clearBtn.onclick = () => {
+      outEl.innerHTML = '';
+      filesEl.value = '';
+      convertedFiles = [];
+      maskStore.clear();
+      updateZoneSummary();
+    };
+
+    function fileKey(file) {
+      return `${file.name}__${file.size}__${file.lastModified}`;
+    }
+
+    function getOrCreateMask(file, width, height) {
+      const key = fileKey(file);
+      let entry = maskStore.get(key);
+      if (!entry || entry.width !== width || entry.height !== height) {
+        const c = document.createElement('canvas');
+        c.width = width;
+        c.height = height;
+        entry = { canvas: c, width, height, undoStack: [], redoStack: [] };
+        maskStore.set(key, entry);
+      }
+      return entry;
+    }
+
+    function pushHistory(entry) {
+      const ctx = entry.canvas.getContext('2d');
+      const snap = ctx.getImageData(0, 0, entry.width, entry.height);
+      entry.undoStack.push(snap);
+      if (entry.undoStack.length > MAX_HISTORY) entry.undoStack.shift();
+      entry.redoStack = [];
+      updateHistoryButtons();
+    }
+
+    function updateHistoryButtons() {
+      const entry = currentFile ? maskStore.get(fileKey(currentFile)) : null;
+      undoBtn.disabled = !entry || entry.undoStack.length === 0;
+      redoBtn.disabled = !entry || entry.redoStack.length === 0;
+    }
+
+    function undoMask() {
+      if (!currentFile) return;
+      const entry = maskStore.get(fileKey(currentFile));
+      if (!entry || entry.undoStack.length === 0) return;
+      const ctx = entry.canvas.getContext('2d');
+      entry.redoStack.push(ctx.getImageData(0, 0, entry.width, entry.height));
+      ctx.putImageData(entry.undoStack.pop(), 0, 0);
+      updateHistoryButtons();
+      drawEditor();
+    }
+
+    function redoMask() {
+      if (!currentFile) return;
+      const entry = maskStore.get(fileKey(currentFile));
+      if (!entry || entry.redoStack.length === 0) return;
+      const ctx = entry.canvas.getContext('2d');
+      entry.undoStack.push(ctx.getImageData(0, 0, entry.width, entry.height));
+      ctx.putImageData(entry.redoStack.pop(), 0, 0);
+      updateHistoryButtons();
+      drawEditor();
+    }
+
+    undoBtn.onclick = undoMask;
+    redoBtn.onclick = redoMask;
+
+    function setZoom(nextZoom, anchorPt = null) {
+      const clamped = Math.max(1, Math.min(6, nextZoom));
+      if (anchorPt && currentBitmap) {
+        const baseScale = Math.min(zoneCanvas.width / currentBitmap.width, zoneCanvas.height / currentBitmap.height);
+        const cx = zoneCanvas.width / 2;
+        const cy = zoneCanvas.height / 2;
+        const imgX = (anchorPt.x - cx - panX) / (baseScale * zoom);
+        const imgY = (anchorPt.y - cy - panY) / (baseScale * zoom);
+        zoom = clamped;
+        panX = anchorPt.x - cx - imgX * baseScale * zoom;
+        panY = anchorPt.y - cy - imgY * baseScale * zoom;
+      } else {
+        zoom = clamped;
+      }
+      if (zoom === 1) { panX = 0; panY = 0; }
+      zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
+      drawEditor();
+    }
+
+    zoomInBtn.onclick = () => setZoom(zoom * 1.25);
+    zoomOutBtn.onclick = () => setZoom(zoom / 1.25);
+    zoomResetBtn.onclick = () => setZoom(1);
+
+    function updateZoneSummary() {
+      const count = maskStore.size;
+      zoneSummary.textContent = count
+        ? `Masques pinceau actifs : ${count} image(s) configurée(s)`
+        : "Masque pinceau : aucun (toute l'image peut être effacée)";
+    }
+
+    function getTransform() {
+      if (!currentBitmap) return null;
+      const baseScale = Math.min(zoneCanvas.width / currentBitmap.width, zoneCanvas.height / currentBitmap.height);
+      const scale = baseScale * zoom;
+      const dw = currentBitmap.width * scale;
+      const dh = currentBitmap.height * scale;
+      const dx = (zoneCanvas.width - dw) / 2 + panX;
+      const dy = (zoneCanvas.height - dh) / 2 + panY;
+      return { dx, dy, dw, dh, scale };
+    }
+
+    function drawEditor() {
+      zoneCtx.clearRect(0, 0, zoneCanvas.width, zoneCanvas.height);
+      if (!currentBitmap || !currentFile) return;
+      const t = getTransform();
+      zoneCtx.drawImage(currentBitmap, t.dx, t.dy, t.dw, t.dh);
+
+      const entry = maskStore.get(fileKey(currentFile));
+      if (entry) {
+        zoneCtx.save();
+        zoneCtx.globalAlpha = 0.42;
+        const overlay = document.createElement('canvas');
+        overlay.width = entry.width;
+        overlay.height = entry.height;
+        const octx = overlay.getContext('2d');
+        octx.drawImage(entry.canvas, 0, 0);
+        octx.globalCompositeOperation = 'source-in';
+        octx.fillStyle = '#00e5ff';
+        octx.fillRect(0, 0, overlay.width, overlay.height);
+        zoneCtx.drawImage(overlay, t.dx, t.dy, t.dw, t.dh);
+        zoneCtx.restore();
+      }
+
+      const isPanAction = brushMode === 'pan' || spaceHeld;
+      if (cursorPt && !isPanAction && brushMode !== 'auto') {
+        const radiusPx = (parseInt(brushSizeEl.value, 10) / 2) * t.scale;
+        zoneCtx.save();
+        zoneCtx.beginPath();
+        zoneCtx.arc(cursorPt.x, cursorPt.y, Math.max(2, radiusPx), 0, Math.PI * 2);
+        zoneCtx.strokeStyle = brushMode === 'erase' ? '#ff5252' : '#00e5ff';
+        zoneCtx.lineWidth = 2;
+        zoneCtx.stroke();
+        zoneCtx.restore();
+      }
+    }
+
+    function dilateWalls(walls, w, h, radius) {
+      if (radius <= 0) return walls;
+      let src = walls;
+      for (let step = 0; step < radius; step++) {
+        const dst = new Uint8Array(src);
+        for (let y = 0; y < h; y++) {
+          const row = y * w;
+          for (let x = 0; x < w; x++) {
+            const idx = row + x;
+            if (src[idx]) continue;
+            if (
+              (x > 0 && src[idx - 1]) ||
+              (x < w - 1 && src[idx + 1]) ||
+              (y > 0 && src[idx - w]) ||
+              (y < h - 1 && src[idx + w])
+            ) {
+              dst[idx] = 1;
+            }
+          }
+        }
+        src = dst;
+      }
+      return src;
+    }
+
+    function autoFillContour(seedX, seedY) {
+      if (!currentBitmap || !currentFile) return;
+      const w = currentBitmap.width;
+      const h = currentBitmap.height;
+      const sx = Math.floor(seedX);
+      const sy = Math.floor(seedY);
+      if (sx < 0 || sy < 0 || sx >= w || sy >= h) return;
+
+      const srcCanvas = document.createElement('canvas');
+      srcCanvas.width = w;
+      srcCanvas.height = h;
+      const sctx = srcCanvas.getContext('2d');
+      sctx.drawImage(currentBitmap, 0, 0);
+      const rgba = sctx.getImageData(0, 0, w, h).data;
+
+      const thresh = parseInt(contourThreshEl.value, 10);
+      const closePx = parseInt(contourCloseEl.value, 10);
+
+      let isWall = new Uint8Array(w * h);
+      for (let i = 0, p = 0; i < rgba.length; i += 4, p++) {
+        const lum = 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
+        if (lum <= thresh || rgba[i + 3] < 20) isWall[p] = 1;
+      }
+
+      isWall = dilateWalls(isWall, w, h, closePx);
+
+      const startIdx = sy * w + sx;
+      if (isWall[startIdx]) {
+        zoneCoords.textContent = "Clic sur un contour : clique à l'intérieur du sujet ou baisse Fermeture.";
+        return;
+      }
+
+      const visited = new Uint8Array(w * h);
+      const queue = new Int32Array(w * h);
+      let head = 0, tail = 0;
+      let touchesBorder = false;
+
+      visited[startIdx] = 1;
+      queue[tail++] = startIdx;
+
+      while (head < tail) {
+        const idx = queue[head++];
+        const x = idx % w;
+        const y = (idx - x) / w;
+        if (x === 0 || y === 0 || x === w - 1 || y === h - 1) touchesBorder = true;
+
+        const neighbors = [
+          x > 0 ? idx - 1 : -1,
+          x < w - 1 ? idx + 1 : -1,
+          y > 0 ? idx - w : -1,
+          y < h - 1 ? idx + w : -1
+        ];
+        for (let k = 0; k < 4; k++) {
+          const n = neighbors[k];
+          if (n >= 0 && !visited[n] && !isWall[n]) {
+            visited[n] = 1;
+            queue[tail++] = n;
+          }
+        }
+      }
+
+      if (touchesBorder) {
+        zoneCoords.textContent = `Fuite vers le bord détectée : monte Seuil (ex. 180-220) ou Fermeture (2-3 px).`;
+        return;
+      }
+
+      const entry = getOrCreateMask(currentFile, w, h);
+      pushHistory(entry);
+      const mctx = entry.canvas.getContext('2d');
+      const mImg = mctx.getImageData(0, 0, w, h);
+      const mData = mImg.data;
+      let filled = 0;
+
+      for (let p = 0, i = 0; p < w * h; p++, i += 4) {
+        if (visited[p]) {
+          mData[i] = 255;
+          mData[i + 1] = 255;
+          mData[i + 2] = 255;
+          mData[i + 3] = 255;
+          filled++;
+        }
+      }
+      mctx.putImageData(mImg, 0, 0);
+      drawEditor();
+      zoneCoords.textContent = `Auto : ${filled.toLocaleString()} px protégés (seuil ${thresh}, fermeture ${closePx} px).`;
+    }
+
+    async function loadEditorFile(index) {
+      currentFile = filesEl.files[index];
+      if (!currentFile) return;
+      currentBitmap = await createImageBitmap(currentFile);
+      getOrCreateMask(currentFile, currentBitmap.width, currentBitmap.height);
+      zoom = 1; panX = 0; panY = 0;
+      zoomLabel.textContent = '100%';
+      updateHistoryButtons();
+      drawEditor();
+      zoneCoords.textContent = `Image : ${currentFile.name} (${currentBitmap.width}×${currentBitmap.height}px)`;
+    }
+
+    openZoneBtn.onclick = async () => {
+      if (!filesEl.files.length) return alert("Chargez d'abord au moins une image.");
+      zoneImageSelect.innerHTML = '';
+      Array.from(filesEl.files).forEach((f, idx) => {
+        const opt = document.createElement('option');
+        opt.value = idx;
+        opt.textContent = `${idx + 1}. ${f.name}`;
+        zoneImageSelect.appendChild(opt);
+      });
+      await loadEditorFile(0);
+      zoneModal.classList.add('open');
+      zoneModal.setAttribute('aria-hidden', 'false');
+    };
+
+    zoneImageSelect.onchange = () => loadEditorFile(parseInt(zoneImageSelect.value, 10));
+
+    function closeZoneModal() {
+      zoneModal.classList.remove('open');
+      zoneModal.setAttribute('aria-hidden', 'true');
+      updateZoneSummary();
+    }
+    closeZoneBtn.onclick = closeZoneModal;
+
+    resetMaskBtn.onclick = () => {
+      if (!currentFile || !currentBitmap) return;
+      const entry = getOrCreateMask(currentFile, currentBitmap.width, currentBitmap.height);
+      pushHistory(entry);
+      entry.canvas.getContext('2d').clearRect(0, 0, entry.width, entry.height);
+      drawEditor();
+    };
+
+    copyMaskAllBtn.onclick = async () => {
+      if (!currentFile) return;
+      const srcEntry = maskStore.get(fileKey(currentFile));
+      if (!srcEntry) return;
+      for (const f of filesEl.files) {
+        const bmp = await createImageBitmap(f);
+        const dst = getOrCreateMask(f, bmp.width, bmp.height);
+        pushHistory(dst);
+        const dctx = dst.canvas.getContext('2d');
+        dctx.clearRect(0, 0, dst.width, dst.height);
+        dctx.drawImage(srcEntry.canvas, 0, 0, dst.width, dst.height);
+      }
+      alert('Masque copié sur toutes les images chargées.');
+      updateZoneSummary();
+    };
+
+    function canvasPoint(e) {
+      const rect = zoneCanvas.getBoundingClientRect();
+      return {
+        x: (e.clientX - rect.left) * (zoneCanvas.width / rect.width),
+        y: (e.clientY - rect.top) * (zoneCanvas.height / rect.height)
+      };
+    }
+
+    function paintStroke(fromPt, toPt, mode) {
+      if (!currentFile || !currentBitmap) return;
+      const t = getTransform();
+      const entry = getOrCreateMask(currentFile, currentBitmap.width, currentBitmap.height);
+      const mctx = entry.canvas.getContext('2d');
+
+      const toMask = (pt) => ({
+        x: (pt.x - t.dx) / t.scale,
+        y: (pt.y - t.dy) / t.scale
+      });
+      const p1 = toMask(fromPt);
+      const p2 = toMask(toPt);
+      const r = parseInt(brushSizeEl.value, 10) / 2;
+
+      mctx.save();
+      mctx.globalCompositeOperation = mode === 'erase' ? 'destination-out' : 'source-over';
+      mctx.strokeStyle = '#ffffff';
+      mctx.fillStyle = '#ffffff';
+      mctx.lineWidth = r * 2;
+      mctx.lineCap = 'round';
+      mctx.lineJoin = 'round';
+
+      mctx.beginPath();
+      mctx.moveTo(p1.x, p1.y);
+      mctx.lineTo(p2.x, p2.y);
+      mctx.stroke();
+
+      mctx.beginPath();
+      mctx.arc(p2.x, p2.y, r, 0, Math.PI * 2);
+      mctx.fill();
+      mctx.restore();
+      drawEditor();
+    }
+
+    zoneCanvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    zoneCanvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const pt = canvasPoint(e);
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      setZoom(zoom * factor, pt);
+    }, { passive: false });
+
+    zoneCanvas.addEventListener('pointerdown', (e) => {
+      const pt = canvasPoint(e);
+      cursorPt = pt;
+
+      if (e.button === 1 || spaceHeld || brushMode === 'pan') {
+        isPanning = true;
+        lastPanPt = pt;
+        return;
+      }
+
+      if (brushMode === 'auto' && e.button === 0) {
+        const t = getTransform();
+        autoFillContour((pt.x - t.dx) / t.scale, (pt.y - t.dy) / t.scale);
+        return;
+      }
+
+      const entry = getOrCreateMask(currentFile, currentBitmap.width, currentBitmap.height);
+      pushHistory(entry);
+
+      const mode = e.button === 2 ? 'erase' : brushMode;
+      isPainting = true;
+      lastPaintPt = pt;
+      paintStroke(pt, pt, mode);
+      zoneCanvas.dataset.activeMode = mode;
+    });
+
+    zoneCanvas.addEventListener('pointermove', (e) => {
+      const pt = canvasPoint(e);
+      cursorPt = pt;
+
+      if (isPanning && lastPanPt) {
+        panX += pt.x - lastPanPt.x;
+        panY += pt.y - lastPanPt.y;
+        lastPanPt = pt;
+        drawEditor();
+        return;
+      }
+
+      if (isPainting && lastPaintPt) {
+        paintStroke(lastPaintPt, pt, zoneCanvas.dataset.activeMode || brushMode);
+        lastPaintPt = pt;
+      } else {
+        drawEditor();
+      }
+    });
+
+    window.addEventListener('pointerup', () => {
+      isPainting = false;
+      isPanning = false;
+      lastPaintPt = null;
+      lastPanPt = null;
+    });
+    zoneCanvas.addEventListener('pointerleave', () => { cursorPt = null; drawEditor(); });
+
+    window.addEventListener('keydown', (e) => {
+      if (!zoneModal.classList.contains('open')) return;
+      if (e.code === 'Space') {
+        spaceHeld = true;
+        zoneCanvas.classList.add('panning');
+        zoneCanvas.classList.remove('auto-mode');
+        drawEditor();
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) redoMask(); else undoMask();
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        redoMask();
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'Space') {
+        spaceHeld = false;
+        zoneCanvas.classList.toggle('panning', brushMode === 'pan');
+        zoneCanvas.classList.toggle('auto-mode', brushMode === 'auto');
+        drawEditor();
+      }
+    });
 
     async function handleFiles(fileList){
       outEl.innerHTML = '';
@@ -313,17 +921,14 @@
       canvas.height = th;
       const ctx = canvas.getContext('2d');
 
-      // --- 1. APPLIQUER LES FILTRES NATIFS (Gris / Invert) ---
       let f = [];
       if (chkGray.checked) f.push('grayscale(100%)');
       if (chkInvert.checked) f.push('invert(100%)');
       ctx.filter = f.length ? f.join(' ') : 'none';
 
-      // --- 2. DESSINER L'IMAGE ---
       ctx.drawImage(bitmap, 0, 0, tw, th);
       ctx.filter = 'none';
 
-      // --- 3. PIXELISATION ---
       const pixelVal = parseInt(pixelRange.value);
       if (pixelVal > 0) {
         const scale = Math.max(0.01, 1 - (pixelVal / 105));
@@ -338,7 +943,6 @@
         ctx.drawImage(tempCanvas, 0, 0, tempCanvas.width, tempCanvas.height, 0, 0, tw, th);
       }
 
-      // --- 4. POSTERISATION ---
       const levels = parseInt(posterRange.value);
       if (levels < 20) {
         const imgData = ctx.getImageData(0, 0, tw, th);
@@ -351,7 +955,6 @@
         ctx.putImageData(imgData, 0, 0);
       }
 
-      // --- 5. FOND TRANSPARENT (CHROMA KEY / COLOR REMOVAL) ---
       if (chkTransparent.checked) {
         const hex = transColorEl.value;
         const targetR = parseInt(hex.substr(1,2), 16);
@@ -362,23 +965,32 @@
         const imgData = ctx.getImageData(0, 0, tw, th);
         const data = imgData.data;
 
+        let maskAlpha = null;
+        const entry = maskStore.get(fileKey(file));
+        if (entry) {
+          const mCanvas = document.createElement('canvas');
+          mCanvas.width = tw;
+          mCanvas.height = th;
+          const mCtx = mCanvas.getContext('2d');
+          mCtx.drawImage(entry.canvas, 0, 0, tw, th);
+          maskAlpha = mCtx.getImageData(0, 0, tw, th).data;
+        }
+
         for (let i = 0; i < data.length; i += 4) {
+          if (maskAlpha && maskAlpha[i + 3] > 128) continue;
+
           const r = data[i];
           const g = data[i+1];
           const b = data[i+2];
 
-          // Calcul de la distance colorimétrique (écart par rapport à la couleur cible)
           const diff = Math.abs(r - targetR) + Math.abs(g - targetG) + Math.abs(b - targetB);
-
           if (diff <= tolerance * 3) {
-            // Si on est dans la tolérance, on rend transparent
-            data[i+3] = 0; 
+            data[i+3] = 0;
           }
         }
         ctx.putImageData(imgData, 0, 0);
       }
 
-      // --- 6. EXPORT ET AFFICHAGE ---
       const outMime = outFormatEl.value;
       let blob = (outMime === 'image/bmp') ? canvasToBMPBlob(canvas) : await new Promise(r => canvas.toBlob(r, outMime, parseFloat(qualityEl.value)));
 
